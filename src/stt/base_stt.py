@@ -115,111 +115,135 @@ class STTService(BaseSTT):
     
     async def initialize(self) -> None:
         """
-        TODO: Implement STT service initialization.
+        Initialize the STT service using OpenAI Whisper.
         
-        Steps:
-        1. Get API key from config (if using API service)
-        2. Create client instance or load model
-        3. Set is_initialized to True
-        4. Optionally test the connection
-        
-        Example for API-based services:
-        ```python
-        api_key = self.config.get("api_key")
-        if not api_key:
-            raise ValueError("API key not provided")
-        self.client = YourSTTClient(api_key)
-        ```
-        
-        Example for pretrained models (local):
-        ```python
-        # Whisper
-        model_name = self.config.get("model", "base")
-        self.client = whisper.load_model(model_name)
-        
-        # Wav2Vec2 with Transformers
-        model_name = "facebook/wav2vec2-base-960h"
-        self.processor = Wav2Vec2Processor.from_pretrained(model_name)
-        self.client = Wav2Vec2ForCTC.from_pretrained(model_name)
-        
-        # Vosk
-        model_path = self.config.get("model_path", "path/to/vosk-model")
-        self.client = vosk.Model(model_path)
-        ```
+        This loads the Whisper model specified in config (default: 'base').
+        Available models: tiny, base, small, medium, large
+        Larger models = better accuracy but slower inference and more memory.
         """
-        # TODO: Implement initialization
-        self.is_initialized = True
+        try:
+            import whisper
+            
+            # Get model size from config (default: 'base' for good balance of speed/accuracy)
+            model_name = self.config.get("model", "base")
+            
+            # Validate model name
+            valid_models = ["tiny", "base", "small", "medium", "large"]
+            if model_name not in valid_models:
+                raise ValueError(f"Invalid model '{model_name}'. Valid options: {valid_models}")
+            
+            print(f"Loading Whisper model '{model_name}'...")
+            
+            # Load the Whisper model
+            self.client = whisper.load_model(model_name)
+            
+            print(f"Whisper model '{model_name}' loaded successfully!")
+            self.is_initialized = True
+            
+        except ImportError:
+            raise ImportError("OpenAI Whisper not installed. Run: pip install openai-whisper")
+        except Exception as e:
+            self.is_initialized = False
+            raise Exception(f"Failed to initialize Whisper STT: {str(e)}")
     
     async def transcribe(self, audio_bytes: bytes, **kwargs) -> str:
         """
-        TODO: Implement audio transcription.
+        Transcribe audio bytes to text using OpenAI Whisper.
         
-        Input: audio_bytes (bytes) - Raw audio data in any supported format
-        Output: str - Transcribed text
+        Args:
+            audio_bytes: Raw audio data in any format supported by Whisper
+            **kwargs: Additional options:
+                - language: Language code (e.g., 'en', 'es', 'fr') or None for auto-detect
+                - temperature: Sampling temperature (0.0 = deterministic, higher = more random)
+                - word_timestamps: Return word-level timestamps (default: False)
         
-        Steps:
-        1. Check if service is initialized
-        2. Prepare audio data for your chosen service
-        3. Call transcription API/model
-        4. Extract and return transcribed text
-        5. Handle errors appropriately
-        
-        Example implementations:
-        
-        For Deepgram:
-        ```python
-        response = await self.client.listen.prerecorded.v("1").transcribe_file(
-            {"buffer": audio_bytes}, 
-            {"model": "nova-2", "smart_format": True}
-        )
-        return response["results"]["channels"][0]["alternatives"][0]["transcript"]
-        ```
-        
-        For Whisper (pretrained model):
-        ```python
-        import io
-        import tempfile
-        with tempfile.NamedTemporaryFile(suffix=".wav") as temp_file:
-            temp_file.write(audio_bytes)
-            result = self.client.transcribe(temp_file.name)
-            return result["text"]
-        ```
-        
-        For Wav2Vec2 (Transformers):
-        ```python
-        import torch
-        import torchaudio
-        # Convert bytes to tensor, resample if needed
-        waveform, sample_rate = torchaudio.load(io.BytesIO(audio_bytes))
-        inputs = self.processor(waveform.squeeze(), sampling_rate=16000, return_tensors="pt")
-        with torch.no_grad():
-            logits = self.client(**inputs).logits
-        predicted_ids = torch.argmax(logits, dim=-1)
-        return self.processor.decode(predicted_ids[0])
-        ```
-        
-        For AssemblyAI (API):
-        ```python
-        transcriber = assemblyai.Transcriber()
-        transcript = transcriber.transcribe(audio_bytes)
-        return transcript.text
-        ```
+        Returns:
+            str: The transcribed text
         """
         if not self.is_ready():
-            raise RuntimeError("STT service not initialized")
+            raise RuntimeError("STT service not initialized. Call initialize() first.")
         
-        # TODO: Implement transcription logic
-        return "TODO: Implement transcription - replace with actual implementation"
+        try:
+            import tempfile
+            import os
+            
+            # Extract options from kwargs
+            language = kwargs.get("language", None)  # Auto-detect if None
+            temperature = kwargs.get("temperature", 0.0)  # Deterministic by default
+            word_timestamps = kwargs.get("word_timestamps", False)
+            
+            # Create temporary file for audio data
+            # Whisper can handle various formats (wav, mp3, mp4, etc.)
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
+                temp_file.write(audio_bytes)
+                temp_file_path = temp_file.name
+            
+            try:
+                # Transcribe using Whisper
+                result = self.client.transcribe(
+                    temp_file_path,
+                    language=language,
+                    temperature=temperature,
+                    word_timestamps=word_timestamps
+                )
+                
+                # Extract the transcribed text
+                transcribed_text = result["text"].strip()
+                
+                # Log the transcription for debugging
+                print(f"STT Transcription: '{transcribed_text}'")
+                
+                return transcribed_text
+                
+            finally:
+                # Clean up temporary file
+                if os.path.exists(temp_file_path):
+                    os.unlink(temp_file_path)
+                    
+        except FileNotFoundError as e:
+            # This usually means FFmpeg is not installed
+            error_msg = (
+                "FFmpeg not found. OpenAI Whisper requires FFmpeg for audio processing.\n"
+                "Please install FFmpeg:\n"
+                "  Windows: choco install ffmpeg  OR  winget install ffmpeg\n"
+                "  Mac: brew install ffmpeg\n"
+                "  Linux: sudo apt install ffmpeg\n"
+                f"Original error: {str(e)}"
+            )
+            raise Exception(error_msg)
+        except Exception as e:
+            raise Exception(f"Transcription failed: {str(e)}")
     
     async def cleanup(self) -> None:
         """
-        TODO: Implement cleanup logic.
+        Cleanup STT service resources.
         
-        Steps:
-        1. Close any open connections
-        2. Clear client instance
-        3. Set is_initialized to False
+        Frees memory used by the Whisper model and resets the service state.
         """
-        # TODO: Implement cleanup
-        self.client = None
-        self.is_initialized = False
+        try:
+            if self.client is not None:
+                # Clear the Whisper model from memory
+                del self.client
+                self.client = None
+                
+                # Force garbage collection to free GPU/CPU memory
+                import gc
+                gc.collect()
+                
+                # If using CUDA, clear GPU cache
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except ImportError:
+                    pass  # torch not available, skip GPU cleanup
+                
+                print("STT service cleaned up successfully")
+            
+            self.is_initialized = False
+            
+        except Exception as e:
+            print(f"Warning during STT cleanup: {str(e)}")
+            # Still reset the state even if cleanup fails
+            self.client = None
+            self.is_initialized = False

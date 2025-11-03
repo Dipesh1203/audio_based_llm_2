@@ -9,11 +9,10 @@ Students should implement the RAG tool function and complete the agent setup.
 
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any, List
-from langchain.agents import AgentExecutor
-from langchain.agents import create_tool_calling_agent
-from langchain.tools import Tool
-from langchain.memory import ConversationBufferMemory
-from langchain.prompts import PromptTemplate
+from langchain.agents import create_agent
+from langchain_core.tools import Tool
+from langchain_core.prompts import PromptTemplate
+from langgraph.checkpoint.memory import MemorySaver
 
 
 
@@ -35,10 +34,7 @@ class BaseAgent(ABC):
         """
         self.config = config or {}
         self.is_initialized = False
-        self.memory = ConversationBufferMemory(
-            memory_key="chat_history",
-            return_messages=True
-        )
+        self.checkpointer = MemorySaver()  # New memory approach in LangGraph
     
     @abstractmethod
     async def initialize(self) -> None:
@@ -77,8 +73,7 @@ class CustomerSupportAgent(BaseAgent):
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         super().__init__(config)
         self.llm = None
-        self.agent = None
-        self.agent_executor = None
+        self.agent_graph = None  # Changed from agent_executor to agent_graph
         self.knowledge_base = None
         
     async def initialize(self) -> None:
@@ -372,101 +367,43 @@ class CustomerSupportAgent(BaseAgent):
         
         return tools
     
-    async def _rag_search(self, query: str) -> str:
-        """
-        TODO: Implement embedding-based retrieval from ChromaDB.
-        
-        The knowledge base is already set up with documents and embeddings.
-        You need to implement the search logic to retrieve relevant information.
-        
-        Args:
-            query: Search query from the user (e.g., "What is your return policy?")
-            
-        Returns:
-            str: Formatted relevant information from the knowledge base
-            
-        Available resources:
-        - self.collection: ChromaDB collection with embedded documents
-        - self.embedding_model: SentenceTransformer model for creating query embeddings
-        
-        Implementation steps:
-        1. Use ChromaDB's query method to search for relevant documents
-        2. Retrieve top 3-5 most relevant documents
-        3. Format the results into a readable response
-        4. Include document titles and categories for context
-        
-        ChromaDB query example:
-        ```python
-        results = self.collection.query(
-            query_texts=[query],
-            n_results=3,
-            include=['documents', 'metadatas', 'distances']
-        )
-        ```
-        
-        The results structure:
-        - results['documents'][0]: List of document contents
-        - results['metadatas'][0]: List of metadata (title, category)
-        - results['distances'][0]: List of similarity distances (lower = more similar)
-        """
-        if not hasattr(self, 'collection') or self.collection is None:
-            return "Knowledge base not available. Please ensure the service is properly initialized."
-        
-        try:
-            # TODO: Implement ChromaDB query to find relevant documents
-            # Hint: Use self.collection.query() method
-            
-            # TODO: Extract and format the results
-            # Hint: Format with document titles and content for better readability
-            
-            # TODO: Handle the case when no relevant documents are found
-            
-            # Placeholder return - replace with actual implementation
-            return f"TODO: Implement embedding-based search for query: '{query}'. Use ChromaDB's query method to search the knowledge base."
-            
-        except Exception as e:
-            return f"Error searching knowledge base: {str(e)}"
-    
     async def _create_agent(self, tools: List[Tool]) -> None:
         """
-        TODO: Create the ReAct agent.
+        TODO: Create the ReAct agent using LangChain 1.0+ pattern.
         
         Args:
             tools: List of tools available to the agent
         """
-        # TODO: Define agent prompt
-        prompt_template = """
+        # TODO: Initialize LLM first if not already done
+        if self.llm is None:
+            # Example: from langchain_openai import ChatOpenAI
+            # self.llm = ChatOpenAI(model="gpt-3.5-turbo", temperature=0.7)
+            raise RuntimeError("LLM not initialized. Please initialize the LLM first.")
+        
+        # Define agent prompt for the new LangChain 1.0+ pattern
+        system_prompt = """
         You are a helpful customer support agent. Use the available tools to assist customers.
         
-        You have access to the following tools:
-        {tools}
+        When a customer asks a question, first search the knowledge base using the knowledge_search tool
+        to find relevant information. Then provide a comprehensive and helpful response based on the 
+        retrieved information.
         
-        Use the following format:
-        
-        Question: the input question you must answer
-        Thought: you should always think about what to do
-        Action: the action to take, should be one of [{tool_names}]
-        Action Input: the input to the action
-        Observation: the result of the action
-        ... (this Thought/Action/Action Input/Observation can repeat N times)
-        Thought: I now know the final answer
-        Final Answer: the final answer to the original input question
-        
-        Question: {input}
-        Thought: {agent_scratchpad}
+        Always be polite, professional, and thorough in your responses.
         """
         
-        prompt = PromptTemplate.from_template(prompt_template)
-        
-        # TODO: Create ReAct agent
-        # self.agent = create_react_agent(self.llm, tools, prompt)
-        # self.agent_executor = AgentExecutor.from_agent_and_tools(
-        #     agent=self.agent, tools=tools, verbose=True, memory=self.memory
+        # TODO: Create agent using new create_agent function
+        # self.agent_graph = create_agent(
+        #     model=self.llm,
+        #     tools=tools,
+        #     system_prompt=system_prompt,
+        #     checkpointer=self.checkpointer  # For memory/conversation history
         # )
+        
+        print("TODO: Complete agent creation with create_agent function")
     
     async def process_query(self, text: str, **kwargs) -> str:
         """
-        TODO: Process user query using the agent.
+        TODO: Process user query using the agent graph.
         
         Args:
             text: User's query
@@ -478,18 +415,28 @@ class CustomerSupportAgent(BaseAgent):
         if not self.is_initialized:
             raise RuntimeError("Agent not initialized")
         
-        # TODO: Use agent executor to process the query
-        # result = await self.agent_executor.arun(input=text)
-        # return result
+        if self.agent_graph is None:
+            raise RuntimeError("Agent graph not created")
         
-        return f"TODO: Process query: {text}"
+        # TODO: Use agent graph to process the query with new LangChain 1.0+ pattern
+        # Example:
+        # config = {"configurable": {"thread_id": kwargs.get("thread_id", "default")}}
+        # inputs = {"messages": [{"role": "user", "content": text}]}
+        # result = await self.agent_graph.ainvoke(inputs, config=config)
+        # return result["messages"][-1]["content"]
+        
+        return f"TODO: Process query with agent graph: {text}"
     
     async def cleanup(self) -> None:
         """
-        TODO: Cleanup agent resources.
+        Cleanup agent resources.
         """
-        # TODO: Cleanup vector stores, close connections, etc.
+        # Cleanup vector stores, close connections, etc.
         self.llm = None
-        self.agent = None
-        self.agent_executor = None
+        self.agent_graph = None
+        self.knowledge_base = None
+        if hasattr(self, 'collection'):
+            self.collection = None
+        if hasattr(self, 'chroma_client'):
+            self.chroma_client = None
         self.is_initialized = False

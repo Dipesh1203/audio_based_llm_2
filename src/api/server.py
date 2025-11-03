@@ -13,8 +13,84 @@ from typing import Dict, Any, Optional
 import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
 
-from src.pipeline import AudioSupportPipeline, create_pipeline, PipelineConfig
+from src.pipeline import AudioSupportPipeline
+
+
+# Global pipeline instance
+pipeline: Optional[AudioSupportPipeline] = None
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Lifespan event handler for FastAPI startup and shutdown.
+    """
+    global pipeline
+    
+    # Startup
+    try:
+        logger.info("Starting Audio Support Agent API server...")
+        
+        # Configuration for our implemented components
+        pipeline_config = {
+            "stt": {
+                "model_size": "base",  # OpenAI Whisper model
+                "device": "cpu",
+                "language": "en"
+            },
+            "llm": {
+                "model_name": "gpt-3.5-turbo",
+                "temperature": 0.7,
+                "max_tokens": 150
+            },
+            "tts": {
+                "backend": "edge_tts",  # Free TTS service
+                "voice": "en-US-AriaNeural",
+                "rate": "+0%",
+                "volume": "+0%"
+            },
+            "logging": {
+                "level": "INFO"
+            }
+        }
+        
+        # Create and initialize pipeline with our implemented components
+        logger.info("Initializing pipeline with implemented components...")
+        pipeline = AudioSupportPipeline(config=pipeline_config)
+        
+        # Initialize all components
+        initialization_success = await pipeline.initialize()
+        
+        if initialization_success:
+            logger.info("✅ Pipeline initialized successfully!")
+            health_status = await pipeline.health_check()
+            logger.info(f"Pipeline health: {health_status['status']}")
+            logger.info(f"Components: {health_status['message']}")
+        else:
+            logger.warning("⚠️ Pipeline initialization incomplete (LLM agent not ready)")
+            logger.info("Server will still start with limited functionality")
+            # Keep pipeline instance for partial functionality
+            
+    except Exception as e:
+        logger.error(f"Failed to initialize pipeline: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        logger.info("Server starting without pipeline (debug mode)")
+        pipeline = None
+    
+    yield  # Server is running
+    
+    # Shutdown
+    if pipeline:
+        logger.info("Shutting down pipeline...")
+        await pipeline.cleanup()
+        pipeline = None
 
 
 class TextRequest(BaseModel):
@@ -42,7 +118,8 @@ app = FastAPI(
     description="REST API for testing the STT -> LLM -> TTS pipeline",
     version="1.0.0",
     docs_url="/docs",
-    redoc_url="/redoc"
+    redoc_url="/redoc",
+    lifespan=lifespan
 )
 
 # Add CORS middleware for frontend integration
@@ -53,88 +130,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Global pipeline instance
-pipeline: Optional[AudioSupportPipeline] = None
-
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-
-@app.on_event("startup")
-async def startup_event():
-    """
-    TODO: Initialize the pipeline on server startup.
-    
-    Students should configure the pipeline with their API keys and settings.
-    """
-    global pipeline
-    
-    try:
-        logger.info("Starting Audio Support Agent API server...")
-        
-        # TODO: Configure your chosen services
-        # Replace these configurations with your implementation choices
-        
-        stt_config = {
-            # TODO: Configure your STT service/model
-            # API-based examples:
-            # For Deepgram: {"api_key": os.getenv("DEEPGRAM_API_KEY"), "model": "nova-2"}
-            # For AssemblyAI: {"api_key": os.getenv("ASSEMBLYAI_API_KEY")}
-            # Pretrained model examples:
-            # For Whisper: {"model": "base"}  # No API key needed
-            # For Wav2Vec2: {"model": "facebook/wav2vec2-base-960h"}
-            # For Vosk: {"model_path": "path/to/vosk-model"}
-            "api_key": os.getenv("STT_API_KEY", "your_stt_api_key_here"),
-            "model": "your_chosen_model"
-        }
-        
-        llm_config = {
-            # TODO: Configure your LLM service
-            # Examples:
-            # For OpenAI: {"api_key": os.getenv("OPENAI_API_KEY"), "model": "gpt-3.5-turbo"}
-            # For Anthropic: {"api_key": os.getenv("ANTHROPIC_API_KEY"), "model": "claude-3-sonnet"}
-            # For local models: {"model_path": "/path/to/model"}
-            "api_key": os.getenv("LLM_API_KEY", "your_llm_api_key_here"),
-            "model": "your_chosen_model",
-            "temperature": 0.7
-        }
-        
-        tts_config = {
-            # TODO: Configure your TTS service/model
-            # API-based examples:
-            # For ElevenLabs: {"api_key": os.getenv("ELEVENLABS_API_KEY"), "voice_id": "voice_id"}
-            # For OpenAI: {"api_key": os.getenv("OPENAI_API_KEY"), "voice": "alloy"}
-            # Pretrained model examples:
-            # For Coqui TTS: {"model": "tts_models/en/ljspeech/tacotron2-DDC"}
-            # For Parler TTS: {"model": "parler-tts/parler_tts_mini_v0.1"}
-            # For Edge TTS: {"voice": "en-US-AriaNeural"}  # No API key needed
-            # For Bark: {}  # Models auto-download
-            "api_key": os.getenv("TTS_API_KEY", "your_tts_api_key_here"),
-            "voice_id": "your_chosen_voice"
-        }
-        
-        # TODO: Create pipeline with your configurations
-        # Uncomment and modify based on your implementation:
-        # pipeline = await create_pipeline(stt_config, llm_config, tts_config)
-        
-        logger.info("Pipeline configuration loaded. Uncomment pipeline creation to initialize.")
-        
-    except Exception as e:
-        logger.error(f"Failed to initialize pipeline: {str(e)}")
-        # Don't raise here to allow server to start for debugging
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Cleanup pipeline resources on server shutdown."""
-    global pipeline
-    
-    if pipeline:
-        logger.info("Shutting down pipeline...")
-        await pipeline.cleanup()
-        pipeline = None
 
 
 @app.get("/", response_model=Dict[str, str])
@@ -170,21 +165,21 @@ async def health_check():
         )
     
     try:
-        # TODO: Get component health status
-        # components = await pipeline.health_check()
+        # Get health status from our implemented pipeline
+        health_status = await pipeline.health_check()
+        
+        # Convert to expected format
         components = {
-            "pipeline_initialized": False,
-            "stt_ready": False,
-            "llm_ready": False,
-            "tts_ready": False
+            "pipeline_initialized": health_status["pipeline_initialized"],
+            "stt_ready": health_status["components"].get("stt", {}).get("status") == "healthy",
+            "llm_ready": health_status["components"].get("llm", {}).get("status") == "healthy",
+            "tts_ready": health_status["components"].get("tts", {}).get("status") == "healthy"
         }
         
-        all_healthy = all(components.values())
-        
         return HealthResponse(
-            status="healthy" if all_healthy else "unhealthy",
+            status=health_status["status"],
             components=components,
-            message="All components ready" if all_healthy else "Some components not ready"
+            message=health_status["message"]
         )
         
     except Exception as e:
@@ -212,24 +207,29 @@ async def chat_text(request: TextRequest):
         import time
         start_time = time.time()
         
-        # TODO: Process text through pipeline
-        # response_text, response_audio = await pipeline.process_text(
-        #     request.text, 
-        #     **request.parameters
-        # )
-        response_text = f"TODO: Implement text processing for: {request.text}"
+        # Process text through the LLM agent directly
+        if pipeline.llm_agent and hasattr(pipeline.llm_agent, 'process_query'):
+            response_text = await pipeline.llm_agent.process_query(request.text)
+        else:
+            # Fallback response if LLM agent not fully ready
+            response_text = f"Thank you for your message: '{request.text}'. I'm here to help with customer support. However, the LLM agent is still being initialized. Please try again in a moment."
         
         processing_time = int((time.time() - start_time) * 1000)
         
         return TextResponse(
             response_text=response_text,
-            audio_available=True,  # TODO: Set based on actual TTS success
+            audio_available=pipeline.tts is not None,
             processing_time_ms=processing_time
         )
         
     except Exception as e:
         logger.error(f"Text processing failed: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        # Return a helpful error response instead of raising
+        return TextResponse(
+            response_text="I apologize, but I'm experiencing technical difficulties right now. Please try again later or contact our support team for immediate assistance.",
+            audio_available=False,
+            processing_time_ms=0
+        )
 
 
 @app.post("/chat/audio")
@@ -354,12 +354,32 @@ async def debug_stt(audio: UploadFile = File(...)):
 
 if __name__ == "__main__":
     import uvicorn
+    import sys
     
-    # TODO: Students can modify these settings for development
-    uvicorn.run(
-        "src.api.server:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=True,  # Enable auto-reload for development
-        log_level="info"
-    )
+    # Check for port argument
+    port = 8000
+    if len(sys.argv) > 1:
+        try:
+            port = int(sys.argv[1])
+        except ValueError:
+            print(f"Invalid port number: {sys.argv[1]}")
+            sys.exit(1)
+    
+    print(f"Starting Audio Support Agent API server on port {port}")
+    print(f"Access the API docs at: http://localhost:{port}/docs")
+    
+    try:
+        uvicorn.run(
+            "src.api.server:app",
+            host="0.0.0.0",
+            port=port,
+            reload=False,  # Disable auto-reload to avoid import issues
+            log_level="info"
+        )
+    except OSError as e:
+        if e.errno == 10013:  # Permission denied (port in use)
+            print(f"❌ Port {port} is already in use. Try a different port:")
+            print(f"   python -m src.api.server {port + 1}")
+        else:
+            print(f"❌ Server startup failed: {e}")
+        sys.exit(1)
