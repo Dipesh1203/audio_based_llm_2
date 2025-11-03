@@ -9,16 +9,16 @@ Students should implement the RAG tool function and complete the agent setup.
 
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any, List
-from langchain.agents import AgentExecutor
-from langchain.agents import create_tool_calling_agent
+from langchain.agents import create_react_agent, AgentExecutor
 from langchain.tools import Tool
 from langchain.memory import ConversationBufferMemory
-from langchain.prompts import PromptTemplate
-
-
-
-
-
+from langchain_core.prompts import PromptTemplate
+import huggingface_hub
+from huggingface_hub import hf_hub_download
+from chromadb import Client
+from chromadb.config import Settings
+from typing import Any, Dict, Optional
+import os
 
 
 class BaseAgent(ABC):
@@ -80,6 +80,13 @@ class CustomerSupportAgent(BaseAgent):
         self.agent = None
         self.agent_executor = None
         self.knowledge_base = None
+        try:
+            self.chroma_client = Client(Settings(persist_directory="./data/chroma_db"))
+            self.knowledge_base = self.chroma_client.get_collection("customer_support_kb")
+            print("[INFO] ✅ Knowledge base loaded successfully!")
+        except Exception as e:
+            print(f"[ERROR] ❌ Failed to load knowledge base: {e}")
+            self.knowledge_base = None
         
     async def initialize(self) -> None:
         """
@@ -179,75 +186,6 @@ class CustomerSupportAgent(BaseAgent):
             print(f"Error setting up knowledge base: {str(e)}")
             raise
     
-    async def _rag_search(self, query: str) -> str:
-        """
-        Perform an embedding-based retrieval from ChromaDB and return a readable summary.
-
-        Args:
-            query: Search query from the user
-
-        Returns:
-            str: Formatted relevant information from the knowledge base
-        """
-        if not hasattr(self, 'collection') or self.collection is None:
-            return "Knowledge base not available. Please ensure the service is properly initialized."
-
-        try:
-            # Query ChromaDB for top results (adjust n_results as desired)
-            n_results = 5
-            results = self.collection.query(
-                query_texts=[query],
-                n_results=n_results,
-                include=['documents', 'metadatas', 'distances']
-            )
-
-            docs = results.get('documents', [[]])[0]
-            metas = results.get('metadatas', [[]])[0]
-            dists = results.get('distances', [[]])[0]
-
-            # If no documents returned
-            if not docs or len(docs) == 0:
-                return "No relevant documents found in the knowledge base for your query."
-
-            # Decide how many results to actually show (trim to available)
-            max_show = min(len(docs), 3)  # show top 3 by default
-            formatted_results = []
-
-            for i in range(max_show):
-                doc = docs[i] or ""
-                meta = metas[i] if i < len(metas) else {}
-                dist = None
-                try:
-                    dist = dists[i] if i < len(dists) else None
-                except Exception:
-                    dist = None
-
-                title = meta.get('title', 'Untitled')
-                category = meta.get('category', 'general')
-                # Truncate long documents for readability (keep e.g., 600 chars)
-                preview = doc.strip()
-                if len(preview) > 600:
-                    preview = preview[:600].rsplit(' ', 1)[0] + "…"
-
-                # Format distance if available (lower = more similar in many setups)
-                dist_str = f"{dist:.4f}" if isinstance(dist, (float, int)) else "N/A"
-
-                formatted = (
-                    f"Result {i+1} — **{title}**\n"
-                    f"Category: *{category}* | Similarity distance: {dist_str}\n\n"
-                    f"{preview}"
-                )
-                formatted_results.append(formatted)
-
-            # Helpful header/context
-            header = f"Top {len(formatted_results)} knowledge-base matches for: \"{query}\"\n"
-            header += "-" * 60
-            return header + "\n\n" + "\n\n---\n\n".join(formatted_results)
-
-        except Exception as e:
-            # Return readable error for debugging/testing endpoints
-            return f"Error searching knowledge base: {str(e)}"
-
     def _get_customer_support_documents(self) -> List[Dict[str, str]]:
         """
         Predefined customer support knowledge base.
@@ -409,23 +347,60 @@ class CustomerSupportAgent(BaseAgent):
         - results['metadatas'][0]: List of metadata (title, category)
         - results['distances'][0]: List of similarity distances (lower = more similar)
         """
-        if not hasattr(self, 'collection') or self.collection is None:
-            return "Knowledge base not available. Please ensure the service is properly initialized."
+        # if self.collection is None:
+        #     raise RuntimeError("ChromaDB collection not initialized")
+        # if not hasattr( huggingface_hub, "cached_download") :
+        #     def cached_download(*args, **kwargs):
+        #         return hf_hub_download(*args, **kwargs)
+        #     huggingface_hub.cached_download = cached_download
+        #     return "Knowledge base not available. Please ensure the service is properly initialized."
         
+        # try:
+        #     # TODO: Implement ChromaDB query to find relevant documents
+        #     # Hint: Use self.collection.query() method
+            
+        #     # TODO: Extract and format the results
+        #     # Hint: Format with document titles and content for better readability
+            
+        #     # TODO: Handle the case when no relevant documents are found
+        #     results = self.collection.query(
+        #         query_texts=[query],
+        #         n_results=3,
+        #         include=['documents', 'metadatas', 'distances']
+        #         )
+        #     formatted_results = []
+        #     for doc, meta in zip(results['documents'][0], results['metadatas'][0]):
+        #         formatted_results.append(f"**{meta['title']}**\n{doc}")
+        #     return "\n\n".join(formatted_results)
+        #     # Placeholder return - replace with actual implementation
+        #     # return f"TODO: Implement embedding-based search for query: '{query}'. Use ChromaDB's query method to search the knowledge base."
+            
+        # except Exception as e:
+        #     return f"Error searching knowledge base: {str(e)}"
+        if not self.knowledge_base:
+            return "Knowledge base not available. Please ensure the service is properly initialized."
+
         try:
-            # TODO: Implement ChromaDB query to find relevant documents
-            # Hint: Use self.collection.query() method
-            
-            # TODO: Extract and format the results
-            # Hint: Format with document titles and content for better readability
-            
-            # TODO: Handle the case when no relevant documents are found
-            
-            # Placeholder return - replace with actual implementation
-            return f"TODO: Implement embedding-based search for query: '{query}'. Use ChromaDB's query method to search the knowledge base."
-            
+            # Query top documents
+            results = self.knowledge_base.query(
+                query_texts=[query],
+                n_results=2
+            )
+
+            if not results or not results.get("documents"):
+                return "Sorry, I couldn’t find relevant information in the knowledge base."
+
+            # Extract top match
+            top_doc = results["documents"][0][0]
+            metadata = results["metadatas"][0][0]
+            title = metadata.get("title", "Information")
+
+            # Nicely format
+            response = f"**{title}**\n{top_doc.strip()}"
+            return response
+
         except Exception as e:
-            return f"Error searching knowledge base: {str(e)}"
+            return f"Error performing RAG search: {e}"
     
     async def _create_agent(self, tools: List[Tool]) -> None:
         """
